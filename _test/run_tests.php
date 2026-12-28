@@ -37,6 +37,24 @@ namespace dokuwiki\Extension {
             {
                 return $default;
             }
+
+            public function getInfo(): array
+            {
+                return ['date' => '2026-12-28'];
+            }
+        }
+    }
+}
+
+namespace dokuwiki\Remote {
+    if (!class_exists(RemoteException::class)) {
+        class RemoteException extends \Exception
+        {
+        }
+    }
+    if (!class_exists(JsonRpcServer::class)) {
+        class JsonRpcServer
+        {
         }
     }
 }
@@ -46,11 +64,22 @@ namespace {
     require_once __DIR__ . '/../OAuthStorage.php';
     require_once __DIR__ . '/../OAuthServer.php';
     require_once __DIR__ . '/../ToolFilter.php';
+    require_once __DIR__ . '/../CacheScope.php';
+    require_once __DIR__ . '/../Frontmatter.php';
+    require_once __DIR__ . '/../PageStore.php';
+    require_once __DIR__ . '/../WikiPageStore.php';
+    require_once __DIR__ . '/../SkillProvider.php';
+    require_once __DIR__ . '/../McpServer.php';
     require_once __DIR__ . '/../helper.php';
 
+    use dokuwiki\plugin\mcp\CacheScope;
+    use dokuwiki\plugin\mcp\Frontmatter;
+    use dokuwiki\plugin\mcp\McpServer;
     use dokuwiki\plugin\mcp\OAuthException;
     use dokuwiki\plugin\mcp\OAuthServer;
     use dokuwiki\plugin\mcp\OAuthStorage;
+    use dokuwiki\plugin\mcp\PageStore;
+    use dokuwiki\plugin\mcp\SkillProvider;
     use dokuwiki\plugin\mcp\ToolFilter;
 
     $GLOBALS['conf'] = ['remote' => 1, 'remoteuser' => '@user', 'useacl' => 1];
@@ -248,6 +277,131 @@ namespace {
     $assert($helper->formatSummary('Fix typo', '[MCP]') === '[MCP] Fix typo', 'normal summary');
     $assert($helper->formatSummary('[mcp] Fix typo', '[MCP]') === '[MCP] Fix typo', 'avoid double prefix');
     $assert($helper->formatSummary('[MCP]extra', '[MCP]') === '[MCP] [MCP]extra', 'respect word boundary');
+
+    // 7. MCP Skills extension (SEP-2640)
+    $assertRemoteError = static function (callable $fn, int $code, string $label) use ($assert): void {
+        try {
+            $fn();
+            $assert(false, "$label (expected RemoteException $code)");
+        } catch (\dokuwiki\Remote\RemoteException $e) {
+            $assert($e->getCode() === $code, "$label (got {$e->getCode()})");
+        }
+    };
+
+    $fmDoc = "---\nname: code-review\ndescription: \"Review: tests\"\nmetadata:\n  ver: \"2.0\"\ntags: [a, b]\n---\n\n# Body\n";
+    $parsed = Frontmatter::parse($fmDoc);
+    $assert(
+        $parsed !== null
+        && $parsed['frontmatter']['name'] === 'code-review'
+        && $parsed['frontmatter']['metadata']['ver'] === '2.0'
+        && $parsed['frontmatter']['tags'] === ['a', 'b'],
+        'Frontmatter parses nested map and inline list'
+    );
+
+    $store = new class implements PageStore {
+        private array $pages = [
+            'ai:guide' => "---\nname: wiki-guide\ndescription: Guide.\nlicense: MIT\n---\n\n# Guide\n",
+            'ai:plain_page' => "====== Onboarding ======\nWelcome.\n",
+            'ai:secret' => "---\nname: secret\ndescription: Hidden.\n---\nTop secret.\n",
+            'team:skills:review' => "---\nname: review\ndescription: Review PRs.\n---\nSee references/check.md\n",
+            'team:skills:review:references:check' => "# Check\n",
+            'team:skills:review:references:private' => "# Private\n",
+            'team:skills:deploy:skill' => "---\nname: deploy\ndescription: Deploy.\n---\nRun scripts/go.sh\n",
+            'team:skills:deploy:scripts:go.sh' => "#!/bin/sh\necho ok\n",
+        ];
+        private array $denied = ['ai:secret' => true, 'team:skills:review:references:private' => true];
+
+        public function cleanId(string $id): string { return strtolower(trim($id, ':')); }
+        public function exists(string $pageId): bool { return isset($this->pages[$pageId]); }
+        public function canRead(string $pageId): bool { return !isset($this->denied[$pageId]); }
+        public function read(string $pageId): ?string { return $this->pages[$pageId] ?? null; }
+        public function description(string $pageId): string { return $pageId === 'ai:plain_page' ? 'Team onboarding' : ''; }
+        public function listNamespace(string $ns): array {
+            return array_values(array_filter(
+                array_keys($this->pages),
+                static fn(string $id): bool => $ns === '' || str_starts_with($id, $ns . ':')
+            ));
+        }
+        public function startPage(): string { return 'start'; }
+    };
+
+    $skillCfg = "ai:guide\nai:plain_page\nai:secret\nteam:skills:*";
+    $skills = new SkillProvider($skillCfg, $store, CacheScope::Private);
+    $list = $skills->listSkills();
+    $byUri = [];
+    foreach ($list['skills'] as $entry) {
+        $byUri[$entry['uri']] = $entry;
+    }
+
+    $assert($list['resultType'] === 'complete' && $list['cacheScope'] === 'private', 'skills/list envelope and cacheScope');
+    $assert(count($list['skills']) === 4 && !isset($byUri['skill://ai/secret/SKILL.md']), 'ACL filters denied skill');
+
+    $guideUri = 'skill://ai/wiki-guide/SKILL.md';
+    $guideRead = $skills->readResource(['uri' => $guideUri]);
+    $guideText = $guideRead['contents'][0]['text'];
+    $assert($guideText === $store->read('ai:guide'), 'valid SKILL.md served verbatim');
+    $assert(
+        $byUri[$guideUri]['resources'][0]['digest'] === 'sha256:' . hash('sha256', $guideText)
+        && $byUri[$guideUri]['resources'][0]['size'] === strlen($guideText),
+        'manifest digest and byte size match resources/read'
+    );
+
+    $plainUri = 'skill://ai/plain-page/SKILL.md';
+    $plainText = $skills->readResource(['uri' => $plainUri])['contents'][0]['text'];
+    $assert(
+        Frontmatter::parse($plainText)['frontmatter'] === $byUri[$plainUri]['frontmatter'],
+        'plain wiki page gets matching synthesized frontmatter'
+    );
+
+    $reviewUri = 'skill://team/skills/review/SKILL.md';
+    $assert(count($byUri[$reviewUri]['resources']) === 2, 'ACL excludes denied supporting file');
+    $assert($skills->getSkill(['uri' => $reviewUri])['skill'] === $byUri[$reviewUri], 'skills/get returns matching entry');
+    $assert(
+        $skills->readResource(['uri' => 'skill://team/skills/deploy/scripts/go.sh'])['contents'][0]['mimeType'] === 'text/x-shellscript',
+        'sub-namespace skill preserves .sh extension and MIME type'
+    );
+
+    $dir = $skills->readDir(['uri' => 'skill://team/skills/review']);
+    $assert(
+        count($dir['resources']) === 2 && $dir['resources'][1]['mimeType'] === 'inode/directory',
+        'resources/directory/read lists SKILL.md and subdirectory'
+    );
+    $assertRemoteError(fn() => $skills->getSkill(['uri' => 'skill://ai/secret/SKILL.md']), -32602, 'ACL-denied skills/get returns -32602');
+    $assertRemoteError(fn() => $skills->readDir(['uri' => 'skill://team/skills/review/']), -32602, 'trailing slash on directory read returns -32602');
+
+    $paged = new SkillProvider($skillCfg, $store, CacheScope::Public, 2);
+    $p1 = $paged->listSkills();
+    $p2 = $paged->listSkills(['cursor' => $p1['nextCursor']]);
+    $assert(count($p1['skills']) === 2 && count($p2['skills']) === 2 && !isset($p2['nextCursor']), 'skills/list pagination');
+
+    $GLOBALS['conf']['title'] = 'Test Wiki';
+    $GLOBALS['INPUT'] = new class {
+        public object $server;
+        public function __construct() {
+            $this->server = new class {
+                public function str(string $k): string { return $k === 'REMOTE_USER' ? 'alice' : ''; }
+            };
+        }
+    };
+    $testHelper = new class($skills) extends helper_plugin_mcp {
+        public function __construct(private SkillProvider $sp) {}
+        public function getSkillProvider() { return $this->sp; }
+        public function isAuditLogEnabled() { return false; }
+    };
+    $GLOBALS['__mcp_test_helper'] = $testHelper;
+    if (!function_exists('plugin_load')) {
+        function plugin_load(string $type, string $name) { return $GLOBALS['__mcp_test_helper']; }
+    }
+
+    $mcp = new McpServer();
+    $init = $mcp->call('initialize', []);
+    $assert(
+        ($init['capabilities']['extensions'][SkillProvider::EXTENSION_ID]['directoryRead'] ?? false) === true
+        && isset($init['capabilities']['resources']),
+        'McpServer initialize advertises resources and skills extension'
+    );
+    $assert(count($mcp->call('skills/list', [])['skills']) === 4, 'McpServer dispatches skills/list');
+    $assert($mcp->call('resources/read', ['uri' => $guideUri])['contents'][0]['text'] === $guideText, 'McpServer dispatches resources/read');
 
     // Cleanup temp directory
     $it = new RecursiveIteratorIterator(

@@ -61,7 +61,28 @@ Endpoints under `lib/plugins/mcp/`:
   summaries saved via MCP (visible in Recent Changes, Old Revisions, Diffs).
   Leave empty to disable.
 - `audit_log` (default: on): Log MCP tool calls (user, method, status, target
-  page/media/namespace) to DokuWiki's `mcp` log facility (Admin -> Log Viewer).
+  page/media/namespace/uri) to DokuWiki's `mcp` log facility (Admin -> Log Viewer).
+- `skill_pages` (optional): Wiki pages or namespaces exposed as MCP Agent Skills
+  (`io.modelcontextprotocol/skills`, SEP-2640). One per line or comma-separated
+  (`#` comments supported):
+  - Page ID (e.g. `ai:wiki_guide`) -> single-file skill (`SKILL.md`).
+  - Namespace (e.g. `ai:skills:*` or `ai:skills:`) -> direct pages become skills
+    with `<page>:*` subpages as supporting files; sub-namespaces with a `skill`
+    or start page become multi-file skills.
+
+== Agent Skills over MCP ==
+
+Configured pages are served on top of OAuth, `remoteuser`, and DokuWiki read
+ACLs using the `io.modelcontextprotocol/skills` extension:
+
+  MCP Client --(1) initialize--------------> capabilities.extensions (directoryRead)
+  MCP Client --(2) skills/list | skills/get-> URIs, frontmatter, SHA-256 manifests
+  MCP Client --(3) resources/read----------> SKILL.md and supporting files
+  MCP Client --(4) resources/directory/read-> direct children (inode/directory)
+
+Pages with valid YAML frontmatter (`name`, `description`, and any extra fields)
+are served verbatim. Plain wiki pages receive synthesized frontmatter so host
+digest and frontmatter checks succeed.
 
 == Web Server & Security Notes ==
 

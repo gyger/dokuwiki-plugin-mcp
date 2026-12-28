@@ -16,6 +16,13 @@ class McpServer extends JsonRpcServer
 {
     protected const LEGACY_CATEGORY = 'legacy';
 
+    private const METHOD_SKILLS_LIST = 'skills/list';
+    private const METHOD_SKILLS_GET = 'skills/get';
+    private const METHOD_RES_LIST = 'resources/list';
+    private const METHOD_RES_READ = 'resources/read';
+    private const METHOD_DIR_READ = 'resources/directory/read';
+    private const ERR_INVALID_PARAMS = -32602;
+
     /** @var string|int|null The id of the current request, kept to correlate error responses with it */
     protected $requestId = null;
 
@@ -94,6 +101,12 @@ class McpServer extends JsonRpcServer
                     throw new RemoteException('Tool call parameters must be an object', -32602);
                 }
                 return $this->mcpToolsCall($args);
+            case self::METHOD_SKILLS_LIST:
+            case self::METHOD_SKILLS_GET:
+            case self::METHOD_RES_LIST:
+            case self::METHOD_RES_READ:
+            case self::METHOD_DIR_READ:
+                return $this->dispatchSkill($methodname, $args);
             case 'ping':
                 return $this->mcpNOP();
             default:
@@ -200,12 +213,20 @@ class McpServer extends JsonRpcServer
         $helper = plugin_load('helper', 'mcp');
         $info = $helper->getInfo();
 
+        $capabilities = [
+            "tools" => ["listChanged" => false],
+        ];
+
+        if ($this->getSkillProvider()->isConfigured()) {
+            $capabilities["resources"] = ["listChanged" => false];
+            $capabilities["extensions"] = [
+                SkillProvider::EXTENSION_ID => ["directoryRead" => true],
+            ];
+        }
+
         return [
             "protocolVersion" => "2025-03-26",
-            "capabilities" => [
-                // FIXME it might be possible to make pages and media available as resources
-                "tools" => ["listChanged" => false]
-            ],
+            "capabilities" => $capabilities,
             "serverInfo" => [
                 "name" => "DokuWiki MCP",
                 "version" => $info['date'],
@@ -424,7 +445,7 @@ class McpServer extends JsonRpcServer
             'user_agent' => $this->sanitizeLog($INPUT->server->str('HTTP_USER_AGENT'), 256),
         ];
 
-        foreach (['page', 'media', 'namespace'] as $key) {
+        foreach (['page', 'media', 'namespace', 'uri'] as $key) {
             if (isset($args[$key]) && is_scalar($args[$key])) {
                 $details[$key] = $this->sanitizeLog((string)$args[$key], 256);
             }
@@ -493,5 +514,47 @@ class McpServer extends JsonRpcServer
     {
         $helper = $this->getHelper();
         return $helper !== null ? $helper->getToolFilter() : new ToolFilter();
+    }
+
+    /**
+     * Dispatch a skills or resources request to SkillProvider with audit logging
+     *
+     * @param string $method
+     * @param mixed $args
+     * @return array<string, mixed>
+     * @throws RemoteException
+     */
+    private function dispatchSkill(string $method, mixed $args): array
+    {
+        if ($args !== null && !is_array($args)) {
+            throw new RemoteException('Request parameters must be an object', self::ERR_INVALID_PARAMS);
+        }
+
+        $params = is_array($args) ? $args : [];
+        $provider = $this->getSkillProvider();
+
+        try {
+            $result = match ($method) {
+                self::METHOD_SKILLS_LIST => $provider->listSkills($params),
+                self::METHOD_SKILLS_GET => $provider->getSkill($params),
+                self::METHOD_RES_LIST => $provider->listResources($params),
+                self::METHOD_RES_READ => $provider->readResource($params),
+                self::METHOD_DIR_READ => $provider->readDir($params),
+            };
+        } catch (\Throwable $e) {
+            $this->logAudit($method, $params, 'error', $e->getMessage());
+            throw $e;
+        }
+
+        $this->logAudit($method, $params, 'ok');
+
+        return $result;
+    }
+
+    private function getSkillProvider(): SkillProvider
+    {
+        $helper = $this->getHelper();
+
+        return $helper !== null ? $helper->getSkillProvider() : new SkillProvider();
     }
 }

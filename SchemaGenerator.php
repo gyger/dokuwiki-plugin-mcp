@@ -48,6 +48,24 @@ class SchemaGenerator extends OpenAPIGenerator
         'appendPage', 'lockPages', 'unlockPages', 'login', 'logoff',
     ];
 
+    /** @var ToolFilter */
+    protected $toolFilter;
+
+    /**
+     * @param ToolFilter|null $toolFilter
+     */
+    public function __construct(?ToolFilter $toolFilter = null)
+    {
+        parent::__construct();
+        if ($toolFilter !== null) {
+            $this->toolFilter = $toolFilter;
+        } else {
+            /** @var \helper_plugin_mcp|null $helper */
+            $helper = plugin_load('helper', 'mcp');
+            $this->toolFilter = $helper ? $helper->getToolFilter() : new ToolFilter();
+        }
+    }
+
     /**
      * Get the list of available API calls as tools
      *
@@ -69,6 +87,7 @@ class SchemaGenerator extends OpenAPIGenerator
         foreach ($methods as $method => $call) {
             // skip the deprecated legacy XML-RPC API; the modern core.* methods replace it
             if ($call->getCategory() === self::LEGACY_CATEGORY) continue;
+            if (!$this->toolFilter->isAllowed($method)) continue;
 
             $args = $call->getArgs();
 

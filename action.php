@@ -4,13 +4,14 @@ use dokuwiki\Extension\ActionPlugin;
 use dokuwiki\Extension\Event;
 use dokuwiki\Extension\EventHandler;
 use dokuwiki\Form\Form;
+use dokuwiki\plugin\mcp\McpServer;
 use dokuwiki\plugin\mcp\OAuthException;
 
 /**
  * DokuWiki Plugin mcp (Action Component)
  *
  * Renders the interactive OAuth 2.1 consent UI inside DokuWiki (`do=mcp_oauth`)
- * so login works with any DokuWiki auth backend (plain, LDAP/AD, 2FA, SSO).
+ * and prefixes revision summaries for page saves originating from MCP requests.
  *
  * @license GPL 2 http://www.gnu.org/licenses/gpl-2.0.html
  */
@@ -40,6 +41,27 @@ class action_plugin_mcp extends ActionPlugin
         $controller->register_hook('ACTION_ACT_PREPROCESS', 'AFTER', $this, 'handleResumePending');
         $controller->register_hook('ACTION_HEADERS_SEND', 'BEFORE', $this, 'handleHeaders');
         $controller->register_hook('TPL_ACT_UNKNOWN', 'BEFORE', $this, 'handleConsentView');
+        $controller->register_hook('COMMON_WIKIPAGE_SAVE', 'BEFORE', $this, 'handleWikiPageSave');
+    }
+
+    /**
+     * Prefix page edit summaries when a save originates from an MCP request
+     *
+     * @param Event $event
+     * @return void
+     */
+    public function handleWikiPageSave(Event $event)
+    {
+        if (!McpServer::isActive()) return;
+
+        /** @var helper_plugin_mcp|null $helper */
+        $helper = plugin_load('helper', 'mcp');
+        if (!$helper) return;
+
+        $prefix = $helper->getSummaryPrefix();
+        if ($prefix === '') return;
+
+        $event->data['summary'] = $helper->formatSummary((string)($event->data['summary'] ?? ''), $prefix);
     }
 
     /**

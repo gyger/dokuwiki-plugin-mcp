@@ -2,6 +2,7 @@
 
 namespace dokuwiki\plugin\mcp;
 
+use dokuwiki\Logger;
 use dokuwiki\Remote\AccessDeniedException;
 use dokuwiki\Remote\JsonRpcServer;
 use dokuwiki\Remote\RemoteException;
@@ -13,8 +14,72 @@ use dokuwiki\Remote\RemoteException;
  */
 class McpServer extends JsonRpcServer
 {
+    protected const LEGACY_CATEGORY = 'legacy';
+
     /** @var string|int|null The id of the current request, kept to correlate error responses with it */
     protected $requestId = null;
+
+    /** @var int Nesting depth of active MCP requests (for edit summary attribution) */
+    protected static $activeDepth = 0;
+
+    /**
+     * Check whether an MCP request is currently being processed
+     *
+     * @return bool
+     */
+    public static function isActive()
+    {
+        return self::$activeDepth > 0;
+    }
+
+    /** @inheritdoc */
+    public function serve($body = '')
+    {
+        global $conf;
+        global $INPUT;
+        global $USERINFO;
+
+        if (!$conf['remote']) {
+            http_status(404);
+            throw new RemoteException('JSON-RPC server not enabled.', -32605);
+        }
+
+        if (!empty($conf['remotecors'])) {
+            header('Access-Control-Allow-Origin: ' . $conf['remotecors']);
+            if (trim((string)$conf['remotecors']) !== '*') header('Vary: Origin');
+            header('Access-Control-Allow-Methods: POST, OPTIONS');
+            header('Access-Control-Allow-Headers: Content-Type, Authorization, X-DOKUWIKI-TOKEN, Mcp-Session-Id, MCP-Protocol-Version');
+            header('Access-Control-Expose-Headers: WWW-Authenticate, Mcp-Session-Id');
+            if (strtoupper($INPUT->server->str('REQUEST_METHOD')) === 'OPTIONS') {
+                http_status(204);
+                return null;
+            }
+        }
+
+        $helper = $this->getHelper();
+        $user = $INPUT->server->str('REMOTE_USER');
+
+        if (!empty($conf['useacl'])) {
+            if ($user === '' && ($helper === null || $helper->isOAuthRequired())) {
+                throw new AccessDeniedException('Authentication required to access the MCP server', -32604);
+            }
+            if (
+                $user !== ''
+                && $helper !== null
+                && !$helper->getOAuthServer()->userHasApiAccess($user, (array)($USERINFO['grps'] ?? []))
+            ) {
+                http_status(403);
+                throw new RemoteException('User is not permitted to access the Remote API', -32604);
+            }
+        }
+
+        self::$activeDepth++;
+        try {
+            return parent::serve($body);
+        } finally {
+            self::$activeDepth--;
+        }
+    }
 
     /** @inheritdoc */
     public function call($methodname, $args)
@@ -25,11 +90,29 @@ class McpServer extends JsonRpcServer
             case 'tools/list':
                 return $this->mcpToolsList();
             case 'tools/call':
+                if (!is_array($args)) {
+                    throw new RemoteException('Tool call parameters must be an object', -32602);
+                }
                 return $this->mcpToolsCall($args);
             case 'ping':
                 return $this->mcpNOP();
             default:
-                return parent::call($methodname, $args);
+                if (!is_array($args)) {
+                    throw new RemoteException('Method arguments must be an array or object', -32602);
+                }
+                if (!isset($this->remote->getMethods()[$methodname])) {
+                    $this->logAudit($methodname, $args, 'error', 'Unknown method');
+                    throw new RemoteException('Method does not exist', -32603);
+                }
+                $this->assertAllowed($methodname, $args);
+                try {
+                    $result = parent::call($methodname, $args);
+                } catch (\Throwable $e) {
+                    $this->logAudit($methodname, $args, 'error', $e->getMessage());
+                    throw $e;
+                }
+                $this->logAudit($methodname, $args, 'ok');
+                return $result;
         }
     }
 
@@ -40,7 +123,16 @@ class McpServer extends JsonRpcServer
      */
     protected function createResponse($data)
     {
-        if (str_starts_with($data['method'] ?? '', 'notifications/')) return null;
+        if (!is_array($data)) {
+            throw new RemoteException('Invalid JSON-RPC request', -32600);
+        }
+
+        $method = $data['method'] ?? '';
+        if (!is_string($method)) {
+            throw new RemoteException('Request method must be a string', -32600);
+        }
+
+        if (str_starts_with($method, 'notifications/')) return null;
 
         if (!isset($data['id'])) {
             throw new RemoteException('Only a notification may omit the id', -32600);
@@ -66,7 +158,18 @@ class McpServer extends JsonRpcServer
 
         if ($exception instanceof AccessDeniedException) {
             http_status(401);
-            header('WWW-Authenticate: Bearer realm="' . str_replace(['\\', '"'], '', $conf['title']) . '"');
+            $helper = $this->getHelper();
+            if ($helper !== null) {
+                $challenge = $helper->getOAuthServer()->buildChallenge(
+                    (string)$conf['title'],
+                    $helper->isOAuthEnabled(),
+                    $this->hasAuthHeader()
+                );
+            } else {
+                $safeRealm = str_replace(['\\', '"', "\r", "\n"], '', (string)$conf['title']);
+                $challenge = 'Bearer realm="' . $safeRealm . '"';
+            }
+            header('WWW-Authenticate: ' . $challenge);
 
             $exception = new RemoteException(
                 $this->explain($exception->getMessage()),
@@ -124,7 +227,7 @@ class McpServer extends JsonRpcServer
     protected function mcpToolsList()
     {
         return [
-            "tools" => (new SchemaGenerator())->getTools()
+            "tools" => (new SchemaGenerator($this->getToolFilter()))->getTools()
         ];
     }
 
@@ -144,23 +247,36 @@ class McpServer extends JsonRpcServer
     {
         global $INPUT;
         $name = $args['name'] ?? '';
+        if (!is_string($name) || $name === '') {
+            throw new RemoteException('Tool name must be a non-empty string', -32602);
+        }
 
         // Some LLMs (e.g. Claude) don't allow underscores in method names, so we replace them with dots.
         // We have to convert them back to underscores for the actual call.
         $method = str_replace('_', '.', $name);
 
+        if (array_key_exists('arguments', $args) && $args['arguments'] !== null && !is_array($args['arguments'])) {
+            throw new RemoteException('Tool arguments must be an object', -32602);
+        }
+        $toolArgs = is_array($args['arguments'] ?? null) ? $args['arguments'] : [];
+
         if (!isset($this->remote->getMethods()[$method])) {
+            $this->logAudit($method, $toolArgs, 'error', 'Unknown tool');
             throw new RemoteException(sprintf('There is no tool called %s', $name), -32602);
         }
 
+        $this->assertAllowed($method, $toolArgs, $name);
+
         try {
-            $result = $this->remote->call($method, $args['arguments'] ?? []);
+            $result = $this->remote->call($method, $toolArgs);
         } catch (\Throwable $e) {
             // missing credentials are for the client to fix, anything else the model can work around
             if ($e instanceof AccessDeniedException && $INPUT->server->str('REMOTE_USER') === '') throw $e;
+            $this->logAudit($method, $toolArgs, 'error', $e->getMessage());
             return $this->mcpToolResult($this->explain($e->getMessage()), true);
         }
 
+        $this->logAudit($method, $toolArgs, 'ok');
         return $this->mcpToolResult($result);
     }
 
@@ -179,7 +295,9 @@ class McpServer extends JsonRpcServer
             "content" => [
                 [
                     "type" => "text",
-                    "text" => is_scalar($value) ? (string)$value : json_encode($value, JSON_PRETTY_PRINT)
+                    "text" => is_scalar($value)
+                        ? (string)$value
+                        : json_encode($value, JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE)
                 ]
             ],
             "isError" => $isError,
@@ -217,7 +335,7 @@ class McpServer extends JsonRpcServer
 
         // the token login prefers the custom header over the Authorization one
         $header = '';
-        if ($INPUT->server->str('HTTP_AUTHORIZATION') !== '') $header = 'Authorization';
+        if ($this->getAuthorizationHeader() !== '') $header = 'Authorization';
         if ($INPUT->server->str('HTTP_X_DOKUWIKI_TOKEN') !== '') $header = 'X-DOKUWIKI-TOKEN';
 
         if ($header !== '') {
@@ -245,5 +363,135 @@ class McpServer extends JsonRpcServer
 
         if ($INPUT->server->str('REMOTE_USER') !== '') return $message;
         return rtrim($message, '.') . '. ' . $this->authStatus();
+    }
+
+    /**
+     * Ensure a Remote API method is not legacy and is permitted by the configured tool policy
+     *
+     * @param string $method
+     * @param array $args
+     * @param string|null $displayName
+     * @return void
+     * @throws RemoteException
+     */
+    protected function assertAllowed($method, array $args = [], $displayName = null)
+    {
+        $methods = $this->remote->getMethods();
+        if (isset($methods[$method]) && $methods[$method]->getCategory() === self::LEGACY_CATEGORY) {
+            $this->logAudit($method, $args, 'denied', 'Legacy XML-RPC API method is disabled');
+            throw new RemoteException(
+                sprintf('Tool %s is disabled by server policy', $displayName ?? $method),
+                -32602
+            );
+        }
+
+        if (!$this->getToolFilter()->isAllowed($method)) {
+            $this->logAudit($method, $args, 'denied', 'Disabled by tool policy');
+            throw new RemoteException(
+                sprintf('Tool %s is disabled by server policy', $displayName ?? $method),
+                -32602
+            );
+        }
+    }
+
+    /**
+     * Record an MCP tool invocation in DokuWiki's `mcp` log facility
+     *
+     * Logs metadata only (user, method, status, IP, user agent, target IDs, sanitized error);
+     * never page content or credentials.
+     *
+     * @param string $method
+     * @param array $args
+     * @param string $status
+     * @param string|null $error
+     * @return void
+     */
+    protected function logAudit($method, array $args, $status, $error = null)
+    {
+        $helper = $this->getHelper();
+        if ($helper !== null && !$helper->isAuditLogEnabled()) return;
+
+        global $INPUT;
+        $user = $INPUT->server->str('REMOTE_USER') ?: 'anonymous';
+        $safeMethod = $this->sanitizeLog($method, 128);
+        $safeUser = $this->sanitizeLog($user, 128);
+
+        $details = [
+            'user' => $safeUser,
+            'method' => $safeMethod,
+            'status' => $status,
+            'ip' => $this->sanitizeLog($INPUT->server->str('REMOTE_ADDR'), 64),
+            'user_agent' => $this->sanitizeLog($INPUT->server->str('HTTP_USER_AGENT'), 256),
+        ];
+
+        foreach (['page', 'media', 'namespace'] as $key) {
+            if (isset($args[$key]) && is_scalar($args[$key])) {
+                $details[$key] = $this->sanitizeLog((string)$args[$key], 256);
+            }
+        }
+
+        if ($error !== null && $error !== '') {
+            $details['error'] = $this->sanitizeLog($error, 512);
+        }
+
+        Logger::getInstance('mcp')->log(
+            sprintf('MCP %s by %s [%s]', $safeMethod, $safeUser, $status),
+            $details
+        );
+    }
+
+    /**
+     * Strip ASCII control characters and bound length for safe single-line log entries
+     *
+     * @param string $value
+     * @param int $maxLen
+     * @return string
+     */
+    protected function sanitizeLog($value, $maxLen)
+    {
+        $clean = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $value) ?? '';
+        $clean = trim($clean);
+        if (strlen($clean) > $maxLen) $clean = substr($clean, 0, $maxLen) . '...';
+        return $clean;
+    }
+
+    /** @return string */
+    protected function getAuthorizationHeader()
+    {
+        global $INPUT;
+
+        $auth = $INPUT->server->str('HTTP_AUTHORIZATION')
+            ?: $INPUT->server->str('REDIRECT_HTTP_AUTHORIZATION');
+        if ($auth === '' && function_exists('getallheaders')) {
+            $headers = getallheaders();
+            if (is_array($headers)) {
+                $headers = array_change_key_case($headers);
+                $auth = (string)($headers['authorization'] ?? '');
+            }
+        }
+        return $auth;
+    }
+
+    /** @return bool */
+    protected function hasAuthHeader()
+    {
+        global $INPUT;
+        return $this->getAuthorizationHeader() !== ''
+            || $INPUT->server->str('HTTP_X_DOKUWIKI_TOKEN') !== '';
+    }
+
+    /** @return \helper_plugin_mcp|null */
+    protected function getHelper()
+    {
+        /** @var \helper_plugin_mcp|null $helper */
+        $helper = plugin_load('helper', 'mcp');
+        return $helper;
+    }
+
+    /** @return ToolFilter */
+    protected function getToolFilter()
+    {
+        $helper = $this->getHelper();
+        return $helper !== null ? $helper->getToolFilter() : new ToolFilter();
     }
 }

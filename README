@@ -12,6 +12,79 @@ will not work!
 Please refer to http://www.dokuwiki.org/extensions for additional info
 on how to install extensions in DokuWiki.
 
+== OAuth 2.1 Authentication ==
+
+Connect AI clients (Claude, ChatGPT, Microsoft 365 Copilot, IDEs) once to the
+wiki while each user authenticates with their own DokuWiki account and ACLs
+(plain auth, LDAP/AD, 2FA, or SSO):
+
+  MCP Client --(1) POST mcp.php---------> 401 + WWW-Authenticate (RFC 9728)
+  MCP Client --(2) GET resource/AS meta-> endpoints + PKCE S256
+  MCP Client --(3) POST register--------> client_id (or pre-registered)
+  Browser    --(4) GET authorize--------> doku.php?do=mcp_oauth -> code
+  MCP Client --(5) POST token (+PKCE)---> DokuWiki user JWT
+
+Endpoints under `lib/plugins/mcp/`:
+- `mcp.php` — Streamable HTTP MCP endpoint
+- `oauth.php?action=resource-metadata` — RFC 9728 Protected Resource Metadata
+- `oauth.php` (or `oauth.php/.well-known/oauth-authorization-server` /
+  `/.well-known/openid-configuration`) — RFC 8414 / OIDC Discovery metadata
+- `oauth.php?action=jwks` — Empty JWKS endpoint for strict OIDC validators
+- `oauth.php?action=register` — RFC 7591 Dynamic Client Registration (DCR)
+- `oauth.php?action=authorize` — Authorization endpoint (redirects to
+  `doku.php?do=mcp_oauth`)
+- `oauth.php?action=token` — Authorization Code + PKCE S256 token endpoint
+
+== Configuration ==
+
+- `oauth_enabled` (default: on): Enable OAuth 2.1 metadata, registration,
+  consent, and token endpoints.
+- `require_oauth` (default: on): Require authentication for MCP requests when
+  ACLs are enabled. Turning this off allows anonymous clients to call
+  `initialize`, `tools/list`, and any enabled tool permitted for `@ALL` by
+  wiki ACLs (including writes if `@ALL` can write). Evaluated independently of
+  `oauth_enabled`.
+- `oauth_allow_dcr` (default: on): Allow Dynamic Client Registration. Unapproved
+  DCR registrations expire after 24 hours; approved clients persist in
+  `metadir/mcp_oauth/clients/approved/`. Disable to restrict access to
+  `oauth_clients`.
+- `oauth_clients`: One pre-registered client per line:
+  `client_id | client_secret | redirect_uri1,redirect_uri2 | Display Name`
+  Leave `client_secret` empty for public PKCE-only clients.
+- `tool_mode` (`all`, `non_destructive`, `readonly`, `custom`; default: `all`):
+  Restrict which Remote API tools MCP exposes and executes. Precedence:
+  `disabled_tools` > `enabled_tools` > `tool_mode`. Invalid modes fail closed.
+  ACLs are always enforced by DokuWiki.
+- `enabled_tools` / `disabled_tools`: Comma- or newline-separated patterns
+  supporting `*` and `?` wildcards and `#` comments.
+- `change_summary_prefix` (default: `[MCP]`): Prefix added to page revision
+  summaries saved via MCP (visible in Recent Changes, Old Revisions, Diffs).
+  Leave empty to disable.
+- `audit_log` (default: on): Log MCP tool calls (user, method, status, target
+  page/media/namespace) to DokuWiki's `mcp` log facility (Admin -> Log Viewer).
+
+== Web Server & Security Notes ==
+
+- Enable `remote` and configure `remoteuser` in DokuWiki settings.
+- Ensure Apache/nginx/PHP-FPM forwards the `Authorization` header to PHP
+  (e.g. `CGIPassAuth On` on Apache, `fastcgi_param HTTP_AUTHORIZATION` on
+  nginx).
+- Serve production wikis over HTTPS so OAuth codes and JWTs stay protected.
+- Block web access to `data/` (including `data/meta/mcp_oauth/` and
+  `data/tmp/mcp_oauth/`) in your web server config; nginx and other non-Apache
+  servers ignore `.htaccess`.
+- Some strict OAuth/OIDC clients probe root-level
+  `/.well-known/oauth-protected-resource` or
+  `/.well-known/oauth-authorization-server` and may need rewrite rules
+  forwarding those paths to `lib/plugins/mcp/oauth.php`.
+- Issued tokens are standard DokuWiki user JWTs valid across the entire Remote
+  API, not scoped to MCP. Tool filtering is a convenience guardrail, not a hard
+  security boundary; DokuWiki ACLs remain the actual boundary.
+- Administrators should connect AI agents using a dedicated lower-privilege
+  account rather than an admin account.
+- Users can revoke issued tokens at any time from their DokuWiki profile
+  ("API Token").
+
 ----
 Copyright (C) Andreas Gohr <andi@splitbrain.org>
 

@@ -1,0 +1,47 @@
+.plugin_mcp_oauth {
+    max-width: 38em;
+    margin: 1.5em auto;
+    padding: 1.5em;
+    border: 1px solid @ini_border;
+    border-radius: 4px;
+    background: @ini_background;
+
+    h1 {
+        margin-top: 0;
+    }
+
+    .plugin_mcp_oauth_details {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.4em 1em;
+        margin: 1em 0;
+        padding: 0.8em 1em;
+        background: @ini_background_alt;
+        border-radius: 3px;
+
+        dt {
+            font-weight: bold;
+            margin: 0;
+        }
+
+        dd {
+            margin: 0;
+            word-break: break-all;
+        }
+    }
+
+    .plugin_mcp_oauth_target {
+        font-size: 1.25em;
+    }
+
+    .plugin_mcp_oauth_notice {
+        font-size: 0.9em;
+        color: @ini_text_alt;
+    }
+
+    .plugin_mcp_oauth_actions {
+        display: flex;
+        gap: 0.75em;
+        margin-top: 1.25em;
+    }
+}

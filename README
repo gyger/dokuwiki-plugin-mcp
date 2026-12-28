@@ -73,10 +73,13 @@ Endpoints under `lib/plugins/mcp/`:
 - Block web access to `data/` (including `data/meta/mcp_oauth/` and
   `data/tmp/mcp_oauth/`) in your web server config; nginx and other non-Apache
   servers ignore `.htaccess`.
-- Some strict OAuth/OIDC clients probe root-level
-  `/.well-known/oauth-protected-resource` or
-  `/.well-known/oauth-authorization-server` and may need rewrite rules
-  forwarding those paths to `lib/plugins/mcp/oauth.php`.
+- OAuth 2.1 `.well-known` discovery works automatically when nice URLs
+  (`userewrite = 1`) are enabled; custom web server rewrites forwarding
+  `/.well-known/oauth-*` and `/.well-known/openid-configuration` to
+  `lib/plugins/mcp/oauth.php` are only needed if `userewrite` is disabled.
+- If `plugin:botcheck` is installed, add `^/lib/plugins/mcp/` to
+  Admin -> BotCheck -> Path Exceptions so `GET` requests to `oauth.php` and
+  `oauth.php/.well-known/...` are not challenged with HTTP `402`.
 - Issued tokens are standard DokuWiki user JWTs valid across the entire Remote
   API, not scoped to MCP. Tool filtering is a convenience guardrail, not a hard
   security boundary; DokuWiki ACLs remain the actual boundary.

@@ -212,6 +212,53 @@ class OAuthServer
     }
 
     /**
+     * Match an exact OAuth 2.1 / OIDC `.well-known` discovery request path
+     *
+     * @param string $requestPath Request URI or path (query string is ignored)
+     * @param string $dokuRel DokuWiki relative base path (e.g. `/` or `/wiki/`)
+     * @return string|null `'resource-metadata'`, `'metadata'`, or null if unrelated
+     */
+    public function resolveWellKnownPath($requestPath, $dokuRel = '/')
+    {
+        $path = parse_url((string)$requestPath, PHP_URL_PATH);
+        if (!is_string($path) || $path === '') return null;
+
+        $path = rtrim($path, '/');
+        if ($path === '') $path = '/';
+        if (!str_starts_with($path, '/')) $path = '/' . $path;
+
+        $rel = trim((string)$dokuRel, '/');
+        $prefix = $rel === '' ? '' : '/' . $rel;
+
+        $resourcePaths = [
+            '/.well-known/oauth-protected-resource',
+            '/.well-known/oauth-protected-resource' . $prefix . '/lib/plugins/mcp/mcp.php',
+        ];
+        $metadataPaths = [
+            '/.well-known/oauth-authorization-server',
+            '/.well-known/oauth-authorization-server' . $prefix . '/lib/plugins/mcp/oauth.php',
+            '/.well-known/openid-configuration',
+            '/.well-known/openid-configuration' . $prefix . '/lib/plugins/mcp/oauth.php',
+            $prefix . '/lib/plugins/mcp/oauth.php/.well-known/oauth-authorization-server',
+            $prefix . '/lib/plugins/mcp/oauth.php/.well-known/openid-configuration',
+        ];
+
+        if ($prefix !== '') {
+            $resourcePaths[] = $prefix . '/.well-known/oauth-protected-resource';
+            $resourcePaths[] = $prefix . '/.well-known/oauth-protected-resource/lib/plugins/mcp/mcp.php';
+            $metadataPaths[] = $prefix . '/.well-known/oauth-authorization-server';
+            $metadataPaths[] = $prefix . '/.well-known/oauth-authorization-server/lib/plugins/mcp/oauth.php';
+            $metadataPaths[] = $prefix . '/.well-known/openid-configuration';
+            $metadataPaths[] = $prefix . '/.well-known/openid-configuration/lib/plugins/mcp/oauth.php';
+        }
+
+        if (in_array($path, $resourcePaths, true)) return 'resource-metadata';
+        if (in_array($path, $metadataPaths, true)) return 'metadata';
+
+        return null;
+    }
+
+    /**
      * Dynamically register a client (RFC 7591)
      *
      * @param array $input

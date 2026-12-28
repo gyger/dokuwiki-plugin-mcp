@@ -38,11 +38,81 @@ class action_plugin_mcp extends ActionPlugin
     /** @inheritdoc */
     public function register(EventHandler $controller)
     {
+        global $conf;
+
+        if ((int)($conf['userewrite'] ?? 0) === 1) {
+            $controller->register_hook('DOKUWIKI_STARTED', 'BEFORE', $this, 'handleWellKnown', null, -100);
+        }
+
         $controller->register_hook('ACTION_ACT_PREPROCESS', 'BEFORE', $this, 'handlePreprocess');
         $controller->register_hook('ACTION_ACT_PREPROCESS', 'AFTER', $this, 'handleResumePending');
         $controller->register_hook('ACTION_HEADERS_SEND', 'BEFORE', $this, 'handleHeaders');
         $controller->register_hook('TPL_ACT_UNKNOWN', 'BEFORE', $this, 'handleConsentView');
         $controller->register_hook('COMMON_WIKIPAGE_SAVE', 'BEFORE', $this, 'handleWikiPageSave');
+    }
+
+    /**
+     * Serve OAuth 2.1 `.well-known` discovery JSON when nice URLs route those paths to `doku.php`
+     *
+     * @param Event $event
+     * @return void
+     */
+    public function handleWellKnown(Event $event)
+    {
+        $requestUri = (string)($_SERVER['REQUEST_URI'] ?? '');
+        if (!str_contains($requestUri, '/.well-known/')) return;
+
+        global $conf;
+        global $INPUT;
+
+        /** @var helper_plugin_mcp|null $helper */
+        $helper = plugin_load('helper', 'mcp');
+        if (empty($conf['remote']) || !$helper || !$helper->isOAuthEnabled()) return;
+
+        $oauth = $helper->getOAuthServer();
+        $action = $oauth->resolveWellKnownPath($requestUri, defined('DOKU_REL') ? DOKU_REL : '/');
+        if ($action === null) return;
+
+        session_write_close();
+
+        $method = strtoupper($INPUT->server->str('REQUEST_METHOD'));
+        if (!empty($conf['remotecors'])) {
+            header('Access-Control-Allow-Origin: ' . $conf['remotecors']);
+            if (trim((string)$conf['remotecors']) !== '*') header('Vary: Origin');
+            header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+            header('Access-Control-Allow-Headers: Content-Type, Authorization, MCP-Protocol-Version');
+            if ($method === 'OPTIONS') {
+                header('X-Content-Type-Options: nosniff');
+                http_status(204);
+                exit;
+            }
+        }
+
+        header('Content-Type: application/json; charset=utf-8');
+        header('X-Content-Type-Options: nosniff');
+
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            http_status(405);
+            header('Allow: GET, HEAD');
+            echo json_encode(
+                ['error' => 'invalid_request', 'error_description' => 'Method not allowed'],
+                JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+            );
+            exit;
+        }
+
+        $payload = $action === 'resource-metadata'
+            ? $oauth->getResourceMeta()
+            : $oauth->getAuthServerMeta($helper->isDcrAllowed());
+
+        http_status(200);
+        if ($method !== 'HEAD') {
+            echo json_encode(
+                $payload,
+                JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+            );
+        }
+        exit;
     }
 
     /**

@@ -118,6 +118,44 @@ namespace {
     $assert($oauth->resolveAction('', '/.well-known/openid-configuration')['action'] === 'metadata', 'resolve OIDC path');
     $assert($oauth->resolveAction('authorize?client_id=abc')['extraParams']['client_id'] === 'abc', 'resolve trailing query params');
 
+    // 1b. Well-known path matching (root `/` and subdirectory `/wiki/`)
+    $wkCases = [
+        ['/', '/.well-known/oauth-protected-resource', 'resource-metadata'],
+        ['/', '/.well-known/oauth-protected-resource/?foo=1', 'resource-metadata'],
+        ['/', '/.well-known/oauth-protected-resource/lib/plugins/mcp/mcp.php', 'resource-metadata'],
+        ['/', '/.well-known/oauth-authorization-server', 'metadata'],
+        ['/', '/.well-known/oauth-authorization-server/lib/plugins/mcp/oauth.php?x=1', 'metadata'],
+        ['/', '/.well-known/openid-configuration', 'metadata'],
+        ['/', '/.well-known/openid-configuration/lib/plugins/mcp/oauth.php', 'metadata'],
+        ['/', '/lib/plugins/mcp/oauth.php/.well-known/oauth-authorization-server', 'metadata'],
+        ['/', '/lib/plugins/mcp/oauth.php/.well-known/openid-configuration', 'metadata'],
+        ['/wiki/', '/.well-known/oauth-protected-resource', 'resource-metadata'],
+        ['/wiki/', '/.well-known/oauth-protected-resource/wiki/lib/plugins/mcp/mcp.php', 'resource-metadata'],
+        ['/wiki/', '/wiki/.well-known/oauth-protected-resource', 'resource-metadata'],
+        ['/wiki/', '/wiki/.well-known/oauth-protected-resource/lib/plugins/mcp/mcp.php', 'resource-metadata'],
+        ['/wiki/', '/.well-known/oauth-authorization-server', 'metadata'],
+        ['/wiki/', '/.well-known/oauth-authorization-server/wiki/lib/plugins/mcp/oauth.php', 'metadata'],
+        ['/wiki/', '/.well-known/openid-configuration', 'metadata'],
+        ['/wiki/', '/.well-known/openid-configuration/wiki/lib/plugins/mcp/oauth.php', 'metadata'],
+        ['/wiki/', '/wiki/lib/plugins/mcp/oauth.php/.well-known/oauth-authorization-server', 'metadata'],
+        ['/wiki/', '/wiki/lib/plugins/mcp/oauth.php/.well-known/openid-configuration', 'metadata'],
+        ['/wiki/', '/wiki/.well-known/oauth-authorization-server', 'metadata'],
+        ['/wiki/', '/wiki/.well-known/oauth-authorization-server/lib/plugins/mcp/oauth.php', 'metadata'],
+        ['/wiki/', '/wiki/.well-known/openid-configuration', 'metadata'],
+        ['/wiki/', '/wiki/.well-known/openid-configuration/lib/plugins/mcp/oauth.php?v=2', 'metadata'],
+        ['/', '/.well-known/acme-challenge/abc', null],
+        ['/', '/.well-known/security.txt', null],
+        ['/', '/start', null],
+        ['/wiki/', '/.well-known/oauth-protected-resource/lib/plugins/mcp/mcp.php', null],
+        ['/wiki/', '/other/.well-known/openid-configuration', null],
+    ];
+    foreach ($wkCases as [$rel, $reqPath, $expected]) {
+        $assert(
+            $oauth->resolveWellKnownPath($reqPath, $rel) === $expected,
+            "resolveWellKnownPath($reqPath, $rel)"
+        );
+    }
+
     // 2. PKCE S256 + RFC 8707 resource + RFC 9207 iss + Basic Auth (+ and %)
     $verifier = str_repeat('a', 64);
     $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');

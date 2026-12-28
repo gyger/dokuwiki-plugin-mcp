@@ -16,3 +16,5 @@ $conf['disabled_tools'] = 'core_login, core_logoff, plugin_acl_*, plugin_confman
 
 $conf['change_summary_prefix'] = '[MCP]';
 $conf['audit_log'] = 1;
+
+$conf['skill_pages'] = '';

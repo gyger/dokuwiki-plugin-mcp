@@ -15,3 +15,5 @@ $meta['disabled_tools'] = [''];
 
 $meta['change_summary_prefix'] = ['string'];
 $meta['audit_log'] = ['onoff'];
+
+$meta['skill_pages'] = [''];

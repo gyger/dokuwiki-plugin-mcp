@@ -19,3 +19,5 @@ $lang['disabled_tools'] = 'Explicitly disabled tools (supports wildcards like <c
 
 $lang['change_summary_prefix'] = 'Prefix added to wiki page edit summaries made via MCP (e.g. <code>[MCP]</code>). Leave empty to disable.';
 $lang['audit_log'] = 'Log MCP tool calls to DokuWiki\'s daily <code>mcp</code> log (Admin -> Log Viewer).';
+
+$lang['skill_pages'] = 'Wiki pages or namespaces exposed as MCP Agent Skills (<code>io.modelcontextprotocol/skills</code>). One per line or comma-separated: page ID (e.g. <code>ai:wiki_guide</code>) or namespace (e.g. <code>ai:skills:*</code>). DokuWiki read ACLs always apply.';

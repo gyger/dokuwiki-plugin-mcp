@@ -2,6 +2,7 @@
 
 use dokuwiki\Extension\Plugin;
 use dokuwiki\plugin\mcp\OAuthServer;
+use dokuwiki\plugin\mcp\SkillProvider;
 use dokuwiki\plugin\mcp\ToolFilter;
 
 /**
@@ -17,6 +18,9 @@ class helper_plugin_mcp extends Plugin
 
     /** @var ToolFilter|null */
     protected $toolFilter = null;
+
+    /** @var SkillProvider|null */
+    protected $skillProvider = null;
 
     /** @return OAuthServer */
     public function getOAuthServer()
@@ -38,6 +42,15 @@ class helper_plugin_mcp extends Plugin
             );
         }
         return $this->toolFilter;
+    }
+
+    /** @return SkillProvider */
+    public function getSkillProvider()
+    {
+        if ($this->skillProvider === null) {
+            $this->skillProvider = new SkillProvider((string)$this->getConf('skill_pages', ''));
+        }
+        return $this->skillProvider;
     }
 
     /** @return bool */
